@@ -1,14 +1,3 @@
-/*
- * tcidr - live TCP port monitor for a whole IP range
- * https://github.com/udp241/Multi-IP-Monitor
- *
- * Copyright (c) 2026 wljt
- *
- * Give it a range (192.168.1.0/24, 10.0.0.1-50, ...) and a TCP port and
- * it keeps connecting to every host, showing which ones have the port
- * open in a live grid. The TCP-only companion to cidr.
- */
-
 #define WIN32_LEAN_AND_MEAN
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
@@ -39,7 +28,6 @@
 #ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
 #define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
 #endif
-
 
 #define CYAN    "\x1b[38;5;87m"
 #define GREEN   "\x1b[38;5;120m"
@@ -100,7 +88,6 @@ static int parse_uint(const char *s, unsigned lo, unsigned hi, unsigned *out)
     return 1;
 }
 
-
 static int parse_range(const char *in, uint32_t *first, uint32_t *last)
 {
     char buf[64];
@@ -151,7 +138,6 @@ static int parse_range(const char *in, uint32_t *first, uint32_t *last)
 
         p++;
         if (parse_ipv4(p, &q, &b) && *q == '\0') {
-
         } else if (parse_uint(p, 0, 255, &octet)) {
             b = (a & 0xFFFFFF00u) | octet;
         } else {
@@ -241,7 +227,6 @@ static int probe_tcp(uint32_t addr, int *ms)
     closesocket(s);
     return up;
 }
-
 
 static DWORD WINAPI worker(LPVOID arg)
 {
@@ -389,7 +374,6 @@ static void render(ULONGLONG started)
     shown = nvis < avail * per_row ? nvis : avail * per_row;
     grid_rows = (shown + per_row - 1) / per_row;
 
-
     for (r = 0; r < grid_rows; r++) {
         bput(&f, "  ", 2);
         for (c = 0; c < per_row; c++) {
@@ -400,7 +384,6 @@ static void render(ULONGLONG started)
         }
         bput(&f, "\x1b[K\r\n", 5);
     }
-
 
     if (shown < nvis)
         bprintf(&f, "  " GRAY "+%d more - make the window bigger%s" RESET,
@@ -597,9 +580,7 @@ int main(int argc, char **argv)
     if (g_workers == 0)
         return fail("couldn't start worker threads");
 
-
     SetConsoleCtrlHandler(on_ctrl, TRUE);
-
 
     printf("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J");
     fflush(stdout);
