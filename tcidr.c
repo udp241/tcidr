@@ -153,6 +153,81 @@ static int parse_range(const char *in, uint32_t *first, uint32_t *last)
     return 0;
 }
 
+
+static void normalize_target(const char *in, char *out, size_t n)
+{
+    const char *p = in;
+    const char *scheme, *cut;
+    char *at, *colon;
+    size_t o = 0, len;
+
+    while (*p && isspace((unsigned char)*p))
+        p++;
+    scheme = strstr(p, "://");
+    if (scheme)
+        p = scheme + 3;
+
+    if (*p == '[') {
+        p++;
+        while (*p && *p != ']' && o + 1 < n)
+            out[o++] = *p++;
+    } else {
+        while (*p && o + 1 < n) {
+            if (*p == '?' || *p == '#')
+                break;
+            if (*p == '/') {
+                cut = p + 1;
+                if (!*cut || strspn(cut, "0123456789") != strlen(cut))
+                    break;
+            }
+            out[o++] = *p++;
+        }
+    }
+    out[o] = '\0';
+
+    at = strrchr(out, '@');
+    if (at)
+        memmove(out, at + 1, strlen(at + 1) + 1);
+
+    colon = strchr(out, ':');
+    if (colon && !strchr(colon + 1, ':'))
+        *colon = '\0';
+
+    len = strlen(out);
+    while (len > 0 && isspace((unsigned char)out[len - 1]))
+        out[--len] = '\0';
+    while (len > 1 && out[len - 1] == '.')
+        out[--len] = '\0';
+}
+
+static int resolve_host_range(const char *in, uint32_t *first, uint32_t *last)
+{
+    char buf[256];
+    struct addrinfo hints, *res = NULL;
+    size_t len;
+
+    while (isspace((unsigned char)*in))
+        in++;
+    len = strlen(in);
+    while (len && isspace((unsigned char)in[len - 1]))
+        len--;
+    if (len == 0 || len >= sizeof buf)
+        return 0;
+    memcpy(buf, in, len);
+    buf[len] = '\0';
+    if (strpbrk(buf, "/ "))
+        return 0;
+
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(buf, NULL, &hints, &res) != 0 || !res)
+        return 0;
+    *first = *last = ntohl(((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr);
+    freeaddrinfo(res);
+    return 1;
+}
+
 static void fmt_ipv4(uint32_t a, char *out, size_t n)
 {
     snprintf(out, n, "%u.%u.%u.%u",
@@ -472,6 +547,9 @@ int main(int argc, char **argv)
     unsigned secs;
     WSADATA wsa;
 
+    WSADATA wsa_init;
+    WSAStartup(MAKEWORD(2, 2), &wsa_init);
+
     if (!console_init()) {
         fprintf(stderr, "tcidr needs a Windows 10 or newer console\n");
         return 1;
@@ -521,9 +599,12 @@ int main(int argc, char **argv)
     flashing_banner();
 
     if (range_arg) {
-        if (!parse_range(range_arg, &first, &last))
+        char target[256];
+        normalize_target(range_arg, target, sizeof target);
+        if (!parse_range(target, &first, &last) &&
+            !resolve_host_range(target, &first, &last))
             return fail("couldn't read that range (try -h)");
-        snprintf(g_range, sizeof g_range, "%s", range_arg);
+        snprintf(g_range, sizeof g_range, "%s", target);
         if (!port_given)
             return fail("tcidr needs a port: tcidr <range> <port>");
     } else {
@@ -531,8 +612,13 @@ int main(int argc, char **argv)
         for (;;) {
             if (!prompt("Network Range: ", line, sizeof line))
                 return 1;
-            if (parse_range(line, &first, &last))
+            char target[256];
+            normalize_target(line, target, sizeof target);
+            if (parse_range(target, &first, &last) ||
+                resolve_host_range(target, &first, &last)) {
+                snprintf(line, sizeof line, "%s", target);
                 break;
+            }
             printf("  " RED "[!] Invalid range" RESET "\n");
         }
         snprintf(g_range, sizeof g_range, "%s", line);
