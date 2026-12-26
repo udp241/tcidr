@@ -66,6 +66,6 @@ cmake -B build
 cmake --build build --config Release
 ```
 
-Windows builds are on the [releases page](https://github.com/udp241/tcidr/releases).
+Windows and Linux builds are on the [releases page](https://github.com/udp241/tcidr/releases).
 
 discord.gg/icmp | t.me/ncahq
