@@ -1,3 +1,4 @@
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
@@ -7,6 +8,32 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <conio.h>
+
+#define CONNECTING (WSAGetLastError() == WSAEWOULDBLOCK)
+#else
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/ioctl.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef int  SOCKET;
+typedef int  LONG;
+
+#define INVALID_SOCKET (-1)
+#define CONNECTING (errno == EINPROGRESS)
+#define closesocket close
+#define Sleep(ms) usleep((ms) * 1000)
+#define InterlockedExchange(p, v) __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST)
+#endif
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -253,62 +280,90 @@ static char  g_range[64];
 
 static volatile LONG g_running = 1;
 static volatile LONG g_dirty = 1;
-static HANDLE        g_out;
-static LARGE_INTEGER g_freq;
+#ifdef _WIN32
+static HANDLE         g_out;
+#else
+static struct termios g_tty;
+#endif
 
+
+static double now_ms(void)
+{
+#ifdef _WIN32
+    LARGE_INTEGER t, freq;
+
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t);
+    return (double)t.QuadPart * 1000 / (double)freq.QuadPart;
+#else
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+#endif
+}
 
 static int probe_tcp(uint32_t addr, int *ms)
 {
     struct sockaddr_in sa;
     struct timeval tv;
-    LARGE_INTEGER t0, t1;
+    double t0, t1;
     fd_set wr, ex;
-    u_long nb = 1;
     SOCKET s;
-    int up = 0, err = 0, elen = sizeof err;
+    int up = 0, err = 0;
+    socklen_t elen = sizeof err;
 
     s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET)
         return 0;
+#ifdef _WIN32
+    u_long nb = 1;
     ioctlsocket(s, FIONBIO, &nb);
+#else
+    fcntl(s, F_SETFL, O_NONBLOCK);
+#endif
 
     memset(&sa, 0, sizeof sa);
     sa.sin_family = AF_INET;
     sa.sin_port = htons((u_short)g_port);
     sa.sin_addr.s_addr = htonl(addr);
 
-    QueryPerformanceCounter(&t0);
+    t0 = now_ms();
     if (connect(s, (struct sockaddr *)&sa, sizeof sa) == 0) {
         up = 1;
-    } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
+    } else if (CONNECTING) {
         FD_ZERO(&wr);
         FD_SET(s, &wr);
         FD_ZERO(&ex);
         FD_SET(s, &ex);
         tv.tv_sec = g_timeout / 1000;
         tv.tv_usec = (g_timeout % 1000) * 1000;
-        if (select(0, NULL, &wr, &ex, &tv) > 0 && FD_ISSET(s, &wr) &&
+        if (select((int)s + 1, NULL, &wr, &ex, &tv) > 0 && FD_ISSET(s, &wr) &&
             getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &elen) == 0 && err == 0)
             up = 1;
     }
-    QueryPerformanceCounter(&t1);
+    t1 = now_ms();
 
     if (up) {
-
+        /* reset on close so a big range doesn't pile up TIME_WAIT sockets */
         struct linger lg = { 1, 0 };
         setsockopt(s, SOL_SOCKET, SO_LINGER, (const char *)&lg, sizeof lg);
-        *ms = (int)((t1.QuadPart - t0.QuadPart) * 1000 / g_freq.QuadPart);
+        *ms = (int)(t1 - t0);
     }
     closesocket(s);
     return up;
 }
 
+#ifdef _WIN32
 static DWORD WINAPI worker(LPVOID arg)
+#else
+static void *worker(void *arg)
+#endif
 {
-    int id = (int)(INT_PTR)arg;
+    int id = (int)(intptr_t)arg;
 
     while (g_running) {
-        ULONGLONG start = GetTickCount64();
+        double start = now_ms();
         int i;
 
         for (i = id; i < g_count && g_running; i += g_workers) {
@@ -323,11 +378,29 @@ static DWORD WINAPI worker(LPVOID arg)
             }
         }
 
-        while (g_running && GetTickCount64() - start < (ULONGLONG)g_interval)
+        while (g_running && now_ms() - start < g_interval)
             Sleep(50);
     }
 
     return 0;
+}
+
+static int start_worker(int id)
+{
+#ifdef _WIN32
+    HANDLE t = CreateThread(NULL, 0, worker, (LPVOID)(INT_PTR)id, 0, NULL);
+
+    if (!t)
+        return 0;
+    CloseHandle(t);
+#else
+    pthread_t t;
+
+    if (pthread_create(&t, NULL, worker, (void *)(intptr_t)id) != 0)
+        return 0;
+    pthread_detach(t);
+#endif
+    return 1;
 }
 
 
@@ -390,14 +463,21 @@ static void draw_entry(Buf *f, const Host *h)
 
 static void window_size(int *cols, int *rows)
 {
-    CONSOLE_SCREEN_BUFFER_INFO csbi;
-
     *cols = 80;
     *rows = 25;
+#ifdef _WIN32
+    CONSOLE_SCREEN_BUFFER_INFO csbi;
     if (GetConsoleScreenBufferInfo(g_out, &csbi)) {
         *cols = csbi.srWindow.Right - csbi.srWindow.Left + 1;
         *rows = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
     }
+#else
+    struct winsize ws;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col && ws.ws_row) {
+        *cols = ws.ws_col;
+        *rows = ws.ws_row;
+    }
+#endif
 }
 
 static int count_up(void)
@@ -408,13 +488,12 @@ static int count_up(void)
     return up;
 }
 
-static void render(ULONGLONG started)
+static void render(double started)
 {
     static Buf f;
     static int *vis;
     int cols, rows, per_row, avail, shown, grid_rows, nvis = 0, up = 0, r, c, i;
-    unsigned secs = (unsigned)((GetTickCount64() - started) / 1000);
-    DWORD written;
+    unsigned secs = (unsigned)((now_ms() - started) / 1000);
 
     if (!vis) {
         vis = malloc((size_t)g_count * sizeof *vis);
@@ -467,19 +546,34 @@ static void render(ULONGLONG started)
         bprintf(&f, "  " GRAY "nothing up yet" RESET);
     bput(&f, "\x1b[K\x1b[J", 6);
 
+#ifdef _WIN32
+    DWORD written;
     WriteConsoleA(g_out, f.data, (DWORD)f.len, &written, NULL);
+#else
+    fwrite(f.data, 1, f.len, stdout);
+    fflush(stdout);
+#endif
 }
 
 
+#ifdef _WIN32
 static BOOL WINAPI on_ctrl(DWORD type)
 {
     (void)type;
     InterlockedExchange(&g_running, 0);
     return TRUE;
 }
+#else
+static void on_signal(int sig)
+{
+    (void)sig;
+    g_running = 0;
+}
+#endif
 
 static int console_init(void)
 {
+#ifdef _WIN32
     DWORD mode = 0;
 
     g_out = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -487,7 +581,64 @@ static int console_init(void)
         !SetConsoleMode(g_out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
         return 0;
     SetConsoleTitleA("Rhino is a God");
+#else
+    if (!isatty(STDOUT_FILENO))
+        return 0;
+    printf("\x1b]0;Rhino is a God\x07");
+#endif
     return 1;
+}
+
+static void open_screen(void)
+{
+#ifdef _WIN32
+    SetConsoleCtrlHandler(on_ctrl, TRUE);
+#else
+    struct termios raw;
+
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+    tcgetattr(STDIN_FILENO, &g_tty);
+    raw = g_tty;
+    raw.c_lflag &= ~(ICANON | ECHO);
+    raw.c_cc[VSUSP] = _POSIX_VDISABLE;
+    tcsetattr(STDIN_FILENO, TCSANOW, &raw);
+#endif
+    printf("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J");
+    fflush(stdout);
+}
+
+static void close_screen(void)
+{
+    printf("\x1b[?7h\x1b[?25h\x1b[?1049l");
+#ifndef _WIN32
+    fflush(stdout);
+    tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_tty);
+#endif
+}
+
+static int quit_pressed(void)
+{
+#ifdef _WIN32
+    int ch;
+
+    if (!_kbhit())
+        return 0;
+    ch = _getch();
+    if (ch == 0 || ch == 0xE0)
+        _getch();
+    return ch == 27 || ch == 'q' || ch == 'Q';
+#else
+    struct pollfd pfd = { STDIN_FILENO, POLLIN, 0 };
+    char buf[32];
+    int n;
+
+    if (poll(&pfd, 1, 0) <= 0)
+        return 0;
+    n = (int)read(STDIN_FILENO, buf, sizeof buf);
+    /* arrow keys start with ESC too but come with more bytes */
+    return n > 0 && (buf[0] == 'q' || buf[0] == 'Q' || (buf[0] == 27 && n == 1));
+#endif
 }
 
 static void flashing_banner(void)
@@ -543,15 +694,23 @@ int main(int argc, char **argv)
     uint64_t total;
     unsigned v;
     int i, port_given = 0, cols, rows, last_cols = 0, last_rows = 0, up;
-    ULONGLONG started, last_draw = 0;
+    double started, last_draw = 0;
     unsigned secs;
+#ifdef _WIN32
     WSADATA wsa;
 
-    WSADATA wsa_init;
-    WSAStartup(MAKEWORD(2, 2), &wsa_init);
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+        fprintf(stderr, "WSAStartup failed\n");
+        return 1;
+    }
+#endif
 
     if (!console_init()) {
+#ifdef _WIN32
         fprintf(stderr, "tcidr needs a Windows 10 or newer console\n");
+#else
+        fprintf(stderr, "tcidr needs a terminal\n");
+#endif
         return 1;
     }
 
@@ -650,41 +809,27 @@ int main(int argc, char **argv)
     for (i = 0; i < g_count; i++)
         g_hosts[i].addr = first + (uint32_t)i;
 
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
-        return fail("WSAStartup failed");
-    QueryPerformanceFrequency(&g_freq);
-
     g_workers = g_count < MAX_WORKERS ? g_count : MAX_WORKERS;
     for (i = 0; i < g_workers; i++) {
-        HANDLE t = CreateThread(NULL, 0, worker, (LPVOID)(INT_PTR)i, 0, NULL);
-        if (!t) {
+        if (!start_worker(i)) {
             g_workers = i;
             break;
         }
-        CloseHandle(t);
     }
     if (g_workers == 0)
         return fail("couldn't start worker threads");
 
-    SetConsoleCtrlHandler(on_ctrl, TRUE);
+    open_screen();
 
-    printf("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J");
-    fflush(stdout);
-
-    started = GetTickCount64();
+    started = now_ms();
     while (g_running) {
-        ULONGLONG now;
+        double now;
 
-        if (_kbhit()) {
-            int ch = _getch();
-            if (ch == 27 || ch == 'q' || ch == 'Q')
-                break;
-            if (ch == 0 || ch == 0xE0)
-                _getch();
-        }
+        if (quit_pressed())
+            break;
 
         window_size(&cols, &rows);
-        now = GetTickCount64();
+        now = now_ms();
         if (InterlockedExchange(&g_dirty, 0) || now - last_draw >= 1000 ||
             cols != last_cols || rows != last_rows) {
             render(started);
@@ -696,8 +841,8 @@ int main(int argc, char **argv)
     }
     InterlockedExchange(&g_running, 0);
 
-    printf("\x1b[?7h\x1b[?25h\x1b[?1049l");
-    secs = (unsigned)((GetTickCount64() - started) / 1000);
+    close_screen();
+    secs = (unsigned)((now_ms() - started) / 1000);
     up = count_up();
     printf("  " GRAY "Stopped after %02u:%02u:%02u - " RESET
            GREEN "%d %s" RESET GRAY ", " RESET RED "%d %s" RESET "\n\n",
@@ -705,6 +850,8 @@ int main(int argc, char **argv)
            up, "open", g_count - up, "closed");
     fflush(stdout);
 
+#ifdef _WIN32
     WSACleanup();
+#endif
     return 0;
 }

@@ -41,6 +41,13 @@ Latency shows green under 50 ms, yellow under 150 ms, orange above that.
 
 ## Build
 
+`make` on Linux, `mingw32-make` on Windows. Or by hand:
+
+Linux:
+```
+gcc tcidr.c -o tcidr -O2 -s -pthread
+```
+
 MinGW:
 ```
 windres tcidr.rc -O coff -o tcidr.res
