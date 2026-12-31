@@ -27,7 +27,7 @@ tcidr 10.0.0.1-50 3389 -a -i 2
 ```
 
 ```
-  [*] Rhino's TCP Monitor v2.0 [*]
+  [*] Rhino's TCP Monitor v1.1 [*]
   10.0.0.0/24  |  254 hosts  |  TCP port 22  |  every 4s  |  ESC to quit
   Open: 3   Closed: 251   00:00:21
 

@@ -45,7 +45,7 @@ typedef int  LONG;
 #pragma comment(lib, "ws2_32.lib")
 #endif
 
-#define TCIDR_VERSION  "2.0"
+#define TCIDR_VERSION  "1.1"
 #define TCIDR_AUTHOR   "@wljt"
 #define MAX_HOSTS     4096
 #define MAX_WORKERS   256
