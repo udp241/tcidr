@@ -1,6 +1,6 @@
 # tcidr
 
-Live TCP port monitor for a whole IP range. Give it a subnet and a port and it keeps checking every host, showing which ones have the port open.
+Live TCP port monitor for a whole IP range on Windows and Linux. Give it a subnet and a port and it keeps checking every host, showing which ones have the port open.
 
 It's the TCP-only version of cidr. `cidr -p <port>` from [Multi-IP-Monitor](https://github.com/udp241/Multi-IP-Monitor) does the same scan if you want one tool for both.
 
